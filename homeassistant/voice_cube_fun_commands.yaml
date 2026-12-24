@@ -1,0 +1,318 @@
+# Example from the Voice Cube project (MIT). Adapt entity ids, areas and labels to your setup.
+alias: Voice Cube - fun voice commands
+description: "Fun voice commands for the cubes: sounds and LED effects. Sounds live in /media/voice_cube_sounds (bring your own, mind their licences)."
+triggers:
+  - trigger: conversation
+    id: party
+    command:
+      - party mode
+      - "[start] [the] party [mode]"
+      - "let's party"
+      - party time
+  - trigger: conversation
+    id: show
+    command:
+      - "[start] [a] light show"
+      - fireworks
+      - show me fireworks
+  - trigger: conversation
+    id: joke
+    command:
+      - "tell [me|us] a joke"
+      - "tell [me|us] [a] joke please"
+      - "tell [me|us] another joke"
+      - another joke
+      - "[tell me] something funny"
+      - "make (me|us) laugh"
+      - "[do you] know [a|any] jokes"
+      - joke time
+      - say something funny
+  - trigger: conversation
+    id: night
+    command:
+      - "[turn on] [the] night light"
+      - night light on
+      - "i'm scared of the dark"
+  - trigger: conversation
+    id: stop
+    command:
+      - "stop [the] (party|light show|fireworks|night light)"
+      - "[turn] [the] night light off"
+      - lights out
+      - party over
+  - trigger: conversation
+    id: mlight_off
+    command:
+      - "[turn] [the] music (light|lights) off"
+      - "turn off [the] music (light|lights)"
+      - "no music (light|lights)"
+      - "no (light|lights) when (playing|music plays)"
+  - trigger: conversation
+    id: mlight_on
+    command:
+      - "[turn] [the] music (light|lights) on"
+      - "turn on [the] music (light|lights)"
+  - trigger: conversation
+    id: mlight_pause
+    command:
+      - "no (light|lights) for now"
+      - "[turn] [the] (light|lights) off for (now|this song|this time)"
+      - dark music
+      - "music (light|lights) off for now"
+  - trigger: conversation
+    id: sfx_fart
+    command:
+      - fart
+      - "(make|do|play) [a] fart [sound|noise]"
+      - toot
+  - trigger: conversation
+    id: sfx_applause
+    command:
+      - applause
+      - "(give me|play) [some] applause"
+      - clap for me
+  - trigger: conversation
+    id: sfx_drumroll
+    command:
+      - "drum roll [please]"
+      - "(play|give me) a drum roll"
+  - trigger: conversation
+    id: sfx_partyhorn
+    command:
+      - party horn
+      - "(blow|play) [the] party horn"
+  - trigger: conversation
+    id: sfx_laugh
+    command:
+      - laugh
+      - "(play|do) [a] laugh[ter]"
+      - laugh for me
+  - trigger: conversation
+    id: sfx_magic
+    command:
+      - "[do] [some] magic"
+      - abracadabra
+      - magic sound
+  - trigger: conversation
+    id: sfx_scifi
+    command:
+      - beam me up
+      - computer beep
+      - sci-fi sound
+  - trigger: conversation
+    id: sfx_chime
+    command:
+      - ding dong
+      - "play [the] (chime|doorbell)"
+  - trigger: conversation
+    id: animal
+    command:
+      - "what does [the|a] {animal} say"
+      - "(make|do) [the|a] {animal} (sound|noise)"
+      - "how does [the|a] {animal} sound"
+actions:
+  - choose:
+      - conditions:
+          - condition: trigger
+            id: party
+        sequence:
+          - action: script.turn_on
+            target:
+              entity_id: script.voice_cube_effect
+            data:
+              variables:
+                rings: "{{ rings }}"
+                satellite: "{{ satellite }}"
+                effect: Rainbow
+                brightness_pct: 100
+                seconds: 180
+            enabled: true
+          - set_conversation_response: "{{ ['Party time!', 'Let\\'s get this party started!', 'Party mode on. Dance like nobody is watching!'] | random }}"
+      - conditions:
+          - condition: trigger
+            id: show
+        sequence:
+          - action: script.turn_on
+            target:
+              entity_id: script.voice_cube_effect
+            data:
+              variables:
+                rings: "{{ rings }}"
+                satellite: "{{ satellite }}"
+                effect: Fireworks
+                brightness_pct: 100
+                seconds: 60
+          - set_conversation_response: "{{ ['Ooh, fireworks!', 'Light show starting now.', 'Watch this!'] | random }}"
+      - conditions:
+          - condition: trigger
+            id: joke
+        sequence:
+          - action: script.turn_on
+            target:
+              entity_id: script.voice_cube_effect
+            data:
+              variables:
+                rings: "{{ rings }}"
+                satellite: "{{ satellite }}"
+                effect: Twinkle
+                brightness_pct: 80
+                seconds: 15
+          - if:
+              - condition: template
+                value_template: "{{ satellite | length > 0 }}"
+            then:
+              - action: script.turn_on
+                target:
+                  entity_id: script.voice_cube_sound
+                data:
+                  variables:
+                    satellite: "{{ satellite }}"
+                    sound: rimshot
+          - set_conversation_response: "{{ jokes | random }}"
+      - conditions:
+          - condition: trigger
+            id: night
+        sequence:
+          - action: script.turn_on
+            target:
+              entity_id: script.voice_cube_effect
+            data:
+              variables:
+                rings: "{{ rings }}"
+                satellite: "{{ satellite }}"
+                effect: Candle
+                brightness_pct: 25
+                seconds: 1800
+          - set_conversation_response: "{{ ['Night light on. Sleep tight.', 'Here is your night light. Sweet dreams.', 'Night light on. Don\\'t let the bed bugs bite!'] | random }}"
+      - conditions:
+          - condition: trigger
+            id: stop
+        sequence:
+          - action: light.turn_off
+            target:
+              entity_id: "{{ rings }}"
+            continue_on_error: true
+          - set_conversation_response: "Okay, lights off."
+      - conditions:
+          - condition: trigger
+            id: mlight_off
+        sequence:
+          - action: switch.turn_off
+            target:
+              entity_id: "{{ music_switches }}"
+            continue_on_error: true
+          - set_conversation_response: "Okay, no lights while music plays. Say music lights on to bring them back."
+      - conditions:
+          - condition: trigger
+            id: mlight_on
+        sequence:
+          - action: switch.turn_on
+            target:
+              entity_id: "{{ music_switches }}"
+            continue_on_error: true
+          - set_conversation_response: Music lights are back on.
+      - conditions:
+          - condition: trigger
+            id: mlight_pause
+        sequence:
+          - action: button.press
+            target:
+              entity_id: "{{ music_pause_buttons }}"
+            continue_on_error: true
+          - set_conversation_response: "Okay, lights off until the music stops."
+      - conditions:
+          - condition: template
+            value_template: "{{ trigger.id.startswith('sfx_') }}"
+        sequence:
+          - if:
+              - condition: template
+                value_template: "{{ satellite | length > 0 }}"
+            then:
+              - action: script.turn_on
+                target:
+                  entity_id: script.voice_cube_sound
+                data:
+                  variables:
+                    satellite: "{{ satellite }}"
+                    sound: "{{ trigger.id[4:] }}"
+              - set_conversation_response: "{{ ['Here you go.', 'Listen!', 'Ready?'] | random }}"
+            else:
+              - set_conversation_response: Ask me that on a Voice Cube and I will play it.
+      - conditions:
+          - condition: trigger
+            id: animal
+        sequence:
+          - variables:
+              animal_sound: "{{ animal_map.get((trigger.slots.animal | default('')) | lower | trim, '') }}"
+          - choose:
+              - conditions:
+                  - condition: template
+                    value_template: "{{ animal_sound == \"\" }}"
+                sequence:
+                  - set_conversation_response: "I don't know what the {{ trigger.slots.animal }} says yet. Ask me about a cow, dog, cat, rooster, duck, elephant, sheep, horse, owl or frog."
+              - conditions:
+                  - condition: template
+                    value_template: "{{ satellite | length > 0 }}"
+                sequence:
+                  - action: script.turn_on
+                    target:
+                      entity_id: script.voice_cube_sound
+                    data:
+                      variables:
+                        satellite: "{{ satellite }}"
+                        sound: "{{ animal_sound }}"
+                  - set_conversation_response: "The {{ trigger.slots.animal }} says..."
+            default:
+              - set_conversation_response: Ask me that on a Voice Cube and I will play it.
+mode: parallel
+max: 10
+variables:
+  rings: "{% set d = trigger.device_id | default(none) %}{% if d %}{% set e = device_entities(d) %}{% else %}{% set e = label_entities('voice_cube') + (label_devices('voice_cube') | map('device_entities') | sum(start=[])) %}{% endif %}{{ e | select('match','light\\.') | unique | list }}"
+  satellite: "{% set d = trigger.device_id | default(none) %}{{ (device_entities(d) | select('match','assist_satellite\\.') | first) if d else '' }}"
+  jokes:
+    - "Why did the cookie go to the doctor? Because it felt crummy."
+    - "What do you call a sleeping dinosaur? A dino-snore."
+    - "Why can't a bicycle stand up by itself? It's two tired."
+    - "What do you call cheese that isn't yours? Nacho cheese."
+    - "Why did the teddy bear say no to dessert? Because she was already stuffed."
+    - "What do you call a bear with no teeth? A gummy bear."
+    - "Why don't eggs tell jokes? They'd crack each other up."
+    - "What did the ocean say to the beach? Nothing, it just waved."
+    - "Why was the math book sad? It had too many problems."
+    - "What do you call a fish without eyes? A fsh."
+    - "How do you make an octopus laugh? With ten-tickles."
+    - "Why did the banana go to the doctor? It wasn't peeling well."
+    - "What kind of tree fits in your hand? A palm tree."
+    - "Why do bees have sticky hair? Because they use honeycombs."
+    - "What do you call a pig that does karate? A pork chop."
+    - "Why did the golfer bring two pairs of pants? In case he got a hole in one."
+    - "What did one wall say to the other wall? I'll meet you at the corner."
+    - "Why are ghosts bad liars? Because you can see right through them."
+    - "What do you call a dog magician? A labracadabrador."
+    - "Why did the scarecrow win an award? He was outstanding in his field."
+    - "What has ears but cannot hear? A cornfield."
+    - "Why did the computer go to the doctor? It had a virus."
+    - "What do you call a snowman with a six-pack? An abdominal snowman."
+    - "Why do cows wear bells? Because their horns don't work."
+    - "What do you call a sleeping bull? A bulldozer."
+  music_switches: "{% set d = trigger.device_id | default(none) %}{% if d %}{% set e = device_entities(d) %}{% else %}{% set e = label_entities('voice_cube') + (label_devices('voice_cube') | map('device_entities') | sum(start=[])) %}{% endif %}{{ e | select('match','switch\\..*music_light$') | unique | list }}"
+  music_pause_buttons: "{% set d = trigger.device_id | default(none) %}{% if d %}{% set e = device_entities(d) %}{% else %}{% set e = label_entities('voice_cube') + (label_devices('voice_cube') | map('device_entities') | sum(start=[])) %}{% endif %}{{ e | select('match','button\\..*music_light_off_for_now$') | unique | list }}"
+  animal_map:
+    cow: cow
+    cows: cow
+    dog: dog
+    doggy: dog
+    puppy: dog
+    cat: cat
+    kitty: cat
+    kitten: cat
+    rooster: rooster
+    chicken: rooster
+    duck: duck
+    elephant: elephant
+    sheep: sheep
+    lamb: sheep
+    horse: horse
+    pony: horse
+    owl: owl
+    frog: frog

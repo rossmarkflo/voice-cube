@@ -1,0 +1,10 @@
+# Voice Cube - one file per room. Everything else lives in the shared package.
+substitutions:
+  name: voice-cube-kitchen
+  friendly_name: Voice Cube Kitchen
+  room: Kitchen
+  sht_temp_offset: "-1.0"   # the cube warms its own sensor: compare with a reference thermometer, then set
+  sht_hum_offset: "0.0"
+
+packages:
+  core: !include packages/voice-cube-core.yaml

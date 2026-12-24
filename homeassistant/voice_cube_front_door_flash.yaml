@@ -1,0 +1,40 @@
+# Example from the Voice Cube project (MIT). Adapt entity ids, areas and labels to your setup.
+alias: Voice Cube - front door flash
+description: Flash the LED ring of selected cubes when someone is at the front door. Adapt the trigger entity and the cubes.
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.front_door_person
+    from: "off"
+    to: "on"
+conditions:
+  - condition: state
+    entity_id: input_boolean.voice_cube_front_door_flash
+    state: "on"
+  - condition: time
+    after: "07:00:00"
+    before: "21:00:00"
+actions:
+  - if:
+      - condition: template
+        value_template: "{{ rings | length > 0 }}"
+    then:
+      - action: script.turn_on
+        target:
+          entity_id: script.voice_cube_effect
+        data:
+          variables:
+            rings: "{{ rings }}"
+            effect: Alarm
+            brightness_pct: 100
+            seconds: 15
+  - delay:
+      minutes: 2
+mode: single
+max_exceeded: silent
+variables:
+  flash_areas:
+    - living_room
+    - kitchen
+    - garage
+    - bathroom_upstairs
+  rings: "{% set ns = namespace(l=[]) %}{% for e in (label_entities('voice_cube') + (label_devices('voice_cube') | map('device_entities') | sum(start=[]))) | select('match','light\\.') | unique %}{% if area_id(e) in flash_areas %}{% set ns.l = ns.l + [e] %}{% endif %}{% endfor %}{{ ns.l }}"

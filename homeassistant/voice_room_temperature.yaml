@@ -1,0 +1,56 @@
+# Example from the Voice Cube project (MIT). Adapt entity ids, areas and labels to your setup.
+alias: Voice - Room temperature and humidity
+description: "Answers 'how warm is it in here' / 'what's the temperature in the kitchen' from room sensors (built-in Assist only answers from climate entities). Room = the spoken area, or the area of the voice satellite. Voice cube sensor first, then the room's temperature/humidity sensor; falls back to a climate entity."
+triggers:
+  - trigger: conversation
+    id: temp
+    command:
+      - "(what's|what is|whats|tell me) the (temperature|temp) (in|of) [the] {area}"
+      - "(what's|what is|whats|tell me) the {area} (temperature|temp)"
+      - "what (temperature|temp) is it (in|of) [the] {area}"
+      - "how (warm|cold|hot) is (it in|the) [the] {area}"
+      - "[the] (temperature|temp) (in|of) [the] {area}"
+      - "{area} (temperature|temp)"
+      - "(what's|what is|whats|tell me) the (temperature|temp) [in here|here|in this room]"
+      - "what (temperature|temp) is it [in here|here]"
+      - "how (warm|cold|hot) is it [in here|here]"
+      - "how (warm|cold|hot) is {area}"
+  - trigger: conversation
+    id: hum
+    command:
+      - "(what's|what is|whats|tell me) the humidity (in|of) [the] {area}"
+      - "(what's|what is|whats|tell me) the {area} humidity"
+      - "how humid is (it in|the) [the] {area}"
+      - "[the] humidity (in|of) [the] {area}"
+      - "{area} humidity"
+      - "(what's|what is|whats|tell me) the humidity [in here|here|in this room]"
+      - "how humid is it [in here|here]"
+      - "how humid is {area}"
+  - trigger: conversation
+    id: both
+    command:
+      - "(what's|what is|whats|tell me) the (temperature and humidity|climate) (in|of) [the] {area}"
+      - "(what's|what is|whats|tell me) the {area} (temperature and humidity|climate)"
+      - "(what's|what is|whats|tell me) the (temperature and humidity|climate) [in here|here]"
+conditions: []
+actions:
+  - variables:
+      kind: "{{ trigger.id }}"
+      spoken: "{%- set n = namespace(x=(trigger.slots.area | default('')) | lower | regex_replace('[?.!,]', '') | trim) -%}{%- for i in range(3) -%}{%- for f in [' right now', ' now', ' currently', ' please', ' at the moment', ' today'] -%}{%- if n.x.endswith(f) -%}{%- set n.x = n.x[:n.x|length - f|length] | trim -%}{%- endif -%}{%- endfor -%}{%- endfor -%}{%- set n.x = n.x | regex_replace('^the ', '') -%}{{ '' if n.x in ['here', 'this room', 'in here', 'it'] else n.x }}"
+      answer: |-
+        {%- set ns0 = namespace(a=none) -%}{%- if spoken -%}{%- for cand in [spoken, spoken | regex_replace("'s room$", ''), spoken | regex_replace("'s$", ''), spoken | regex_replace(' bedroom$', ' room'), spoken | regex_replace(' bedroom$', ''), spoken ~ ' bedroom', spoken ~ ' room'] -%}{%- if not ns0.a and area_id(cand) -%}{%- set ns0.a = area_id(cand) -%}{%- endif -%}{%- endfor -%}{%- elif trigger.device_id -%}{%- set ns0.a = area_id(trigger.device_id) -%}{%- endif -%}{%- set a = ns0.a -%}
+        {%- if not a -%}{{ 'I don\'t know a room called ' ~ spoken ~ '.' if spoken else 'I don\'t know which room you are in. Please name the room.' }}{%- else -%}
+        {%- set name = area_name(a) -%}
+        {%- set s = area_entities(a) | select('match','sensor\.') | select('has_value') | list -%}
+        {%- set t = (s | select('search','voice_cube.*_temperature$') | list) + (s | select('search','temp_and_humidity_temperature$|_temp_temperature$') | list) -%}
+        {%- set h = (s | select('search','voice_cube.*_humidity$') | list) + (s | select('search','temp_and_humidity_humidity$|_temp_humidity$') | list) -%}
+        {%- set cl = area_entities(a) | select('match','climate\.') | list -%}
+        {%- set tv = states(t[0]) | float | round(0) | int if t else (state_attr(cl[0],'current_temperature') | float(none) if cl else none) -%}
+        {%- set hv = states(h[0]) | float | round(0) | int if h else none -%}
+        {%- set parts = [] -%}
+        {%- if kind in ['temp','both'] and tv is not none -%}{% set parts = parts + [tv ~ ' degrees'] %}{%- endif -%}
+        {%- if kind in ['hum','both'] and hv is not none -%}{% set parts = parts + ['humidity ' ~ hv ~ ' percent'] %}{%- endif -%}
+        {%- if kind == 'hum' and hv is not none -%}Humidity in the {{ name }} is {{ hv }} percent.{%- elif parts -%}{{ name }} is {{ parts | join(', ') }}.{%- else -%}{{ name }} has no {{ 'humidity' if kind == 'hum' else 'temperature' }} sensor.{%- endif -%}
+        {%- endif -%}
+  - set_conversation_response: "{{ answer }}"
+mode: parallel

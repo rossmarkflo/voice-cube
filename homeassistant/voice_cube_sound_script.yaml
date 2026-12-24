@@ -1,0 +1,71 @@
+# Example from the Voice Cube project (MIT). Sounds are not included: add your own mp3 files to /media/voice_cube_sounds.
+# (written as JSON, which is valid YAML)
+voice_cube_sound: {
+  "alias": "Voice Cube - sound effect",
+  "description": "Plays a sound effect from /media/voice_cube_sounds/<sound>.mp3 on a Voice Cube as an announcement (music ducks and continues). Waits until the satellite is idle first. Bring your own sounds and mind their licences.",
+  "icon": "mdi:volume-high",
+  "mode": "parallel",
+  "max": 10,
+  "fields": {
+    "satellite": {
+      "name": "Voice Cube",
+      "required": true,
+      "selector": {
+        "entity": {
+          "domain": "assist_satellite"
+        }
+      }
+    },
+    "sound": {
+      "name": "Sound",
+      "required": true,
+      "selector": {
+        "select": {
+          "options": [
+            "fart",
+            "cow",
+            "dog",
+            "cat",
+            "rooster",
+            "duck",
+            "elephant",
+            "sheep",
+            "horse",
+            "owl",
+            "frog",
+            "applause",
+            "drumroll",
+            "rimshot",
+            "partyhorn",
+            "laugh",
+            "chime",
+            "magic",
+            "scifi"
+          ]
+        }
+      }
+    }
+  },
+  "sequence": [
+    {
+      "wait_template": "{{ is_state(satellite, 'idle') }}",
+      "timeout": "00:00:30",
+      "continue_on_timeout": true
+    },
+    {
+      "delay": {
+        "milliseconds": 400
+      }
+    },
+    {
+      "action": "assist_satellite.announce",
+      "target": {
+        "entity_id": "{{ satellite }}"
+      },
+      "data": {
+        "media_id": "media-source://media_source/local/voice_cube_sounds/{{ sound }}.mp3",
+        "preannounce": false
+      }
+    }
+  ]
+}

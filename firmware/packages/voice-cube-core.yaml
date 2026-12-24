@@ -1,0 +1,845 @@
+# Voice Cube - shared package (one design for every room).
+# Hardware + pins: see the manual (wiring chapter) and hardware/pcb/.
+# Per-room file sets: name, friendly_name, room, sht_temp_offset.
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  area: ${room}
+  min_version: 2025.10.0
+  on_boot:
+    priority: -100
+    then:
+      - light.turn_on:
+          id: ring
+          effect: "Boot"
+      - delay: 3s
+      - script.execute: led_state
+
+esp32:
+  board: esp32-s3-devkitc-1
+  flash_size: 16MB
+  cpu_frequency: 240MHz
+  framework:
+    type: esp-idf
+    sdkconfig_options:
+      CONFIG_ESP32S3_DATA_CACHE_64KB: "y"
+      CONFIG_ESP32S3_DATA_CACHE_LINE_64B: "y"
+
+psram:
+  mode: octal
+  speed: 80MHz
+
+globals:
+  - id: phase        # 0 idle, 1 listening, 2 thinking, 3 speaking, 4 error, 5 timer ringing
+    type: int
+    initial_value: '0'
+  - id: resume_after # music was paused for a voice interaction -> resume at the end
+    type: bool
+    initial_value: 'false'
+  - id: music_light_hold  # "music light off for now": cleared when playback stops
+    type: bool
+    initial_value: 'false'
+  - id: ring_off_ms  # millis() when the ring last went off: light readings wait 2 s for the glow to fade
+    type: uint32_t
+    initial_value: '0'
+  - id: room_dark    # BH1750 says the room is dark (< 5 lx on, > 15 lx off)
+    type: bool
+    initial_value: 'false'
+  - id: ring_scale   # brightness factor for the voice/music ring states (1.0 = normal, night level when dark).
+                     # Pulse effects set absolute brightness, so at night Listening/Speaking show steady instead of pulsing.
+    type: float
+    initial_value: '1.0'
+
+logger:
+  level: INFO
+
+api:
+  encryption:
+    key: !secret api_key
+  on_client_connected:
+    - script.execute: led_state
+  on_client_disconnected:
+    - script.execute: led_state
+  actions:
+    # IR: send a raw or pronto code from HA (learn codes with the IR receiver or elsewhere)
+    - action: ir_send_raw
+      variables:
+        code: int[]
+      then:
+        - remote_transmitter.transmit_raw:
+            transmitter_id: ir_tx
+            carrier_frequency: 38kHz
+            code: !lambda "return code;"
+    - action: ir_send_pronto
+      variables:
+        data: string
+      then:
+        - remote_transmitter.transmit_pronto:
+            transmitter_id: ir_tx
+            data: !lambda "return data;"
+    - action: ir_send_nec
+      variables:
+        address: int
+        command: int
+      then:
+        - remote_transmitter.transmit_nec:
+            transmitter_id: ir_tx
+            address: !lambda "return address;"
+            command: !lambda "return command;"
+    # RF 433 MHz: raw timings or rc-switch style
+    - action: rf_send_raw
+      variables:
+        code: int[]
+      then:
+        - remote_transmitter.transmit_raw:
+            transmitter_id: rf_tx
+            code: !lambda "return code;"
+    - action: rf_send_rc_switch
+      variables:
+        code: string
+        protocol: int
+        repeat: int
+      then:
+        - remote_transmitter.transmit_rc_switch_raw:
+            transmitter_id: rf_tx
+            code: !lambda "return code;"
+            protocol: !lambda "return esphome::remote_base::RC_SWITCH_PROTOCOLS[protocol];"
+            repeat:
+              times: !lambda "return repeat;"
+
+ota:
+  - platform: esphome
+    encryption:          # API traffic is encrypted (api_key); add "password: !secret ota_password" here to protect OTA uploads
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  ap:
+    ssid: "${name} setup"
+    password: !secret fallback_ap_password
+
+captive_portal:
+improv_serial:
+
+# ---------------- Bluetooth proxy ----------------
+esp32_ble_tracker:
+  scan_parameters:
+    interval: 320ms
+    window: 30ms
+    active: true
+
+bluetooth_proxy:
+  active: true
+
+# ---------------- Audio ----------------
+# Extra decoders: media_player format FLAC only compiles FLAC, but Music Assistant sends announcements
+# as raw MP3 with bypass_proxy (no HA transcode) -> ESP_ERR_NOT_SUPPORTED, announcement skipped, MA stuck "playing".
+audio:
+  codecs:
+    mp3:
+      buffer_memory: psram
+    wav:
+
+i2s_audio:
+  - id: i2s_mic
+    i2s_lrclk_pin: GPIO5
+    i2s_bclk_pin: GPIO4
+  - id: i2s_amp
+    i2s_lrclk_pin: GPIO15
+    i2s_bclk_pin: GPIO7
+
+microphone:
+  - platform: i2s_audio
+    id: mic
+    i2s_audio_id: i2s_mic
+    i2s_din_pin: GPIO6
+    adc_type: external
+    pdm: false
+    channel: left
+    bits_per_sample: 32bit
+    sample_rate: 16000
+
+speaker:
+  - platform: i2s_audio
+    id: amp_speaker
+    i2s_audio_id: i2s_amp
+    i2s_dout_pin: GPIO16
+    dac_type: external
+    sample_rate: 48000
+    bits_per_sample: 16bit
+    channel: mono
+    buffer_duration: 100ms
+  - platform: mixer
+    id: cube_mixer
+    output_speaker: amp_speaker
+    source_speakers:
+      - id: announcement_mixer_input
+      - id: media_mixer_input
+  - platform: resampler
+    id: announcement_resampler
+    output_speaker: announcement_mixer_input
+  - platform: resampler
+    id: media_resampler
+    output_speaker: media_mixer_input
+
+media_player:
+  - platform: speaker
+    id: cube_media_player
+    name: "Speaker"
+    volume_initial: 0.5
+    volume_min: 0.2
+    volume_max: 1.0
+    files:
+      # timer alarm: the official Home Assistant Voice PE sound (48 kHz mono FLAC, 2.7 s), copy in ../sounds/
+      - id: timer_finished_sound
+        file: https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/timer_finished.flac
+    announcement_pipeline:
+      speaker: announcement_resampler
+      format: FLAC
+      num_channels: 1
+      sample_rate: 48000
+    media_pipeline:
+      speaker: media_resampler
+      format: FLAC
+      num_channels: 1
+      sample_rate: 48000
+    on_announcement:
+      - mixer_speaker.apply_ducking:
+          id: media_mixer_input
+          decibel_reduction: 20
+          duration: 0.0s
+    on_state:
+      - if:
+          condition:
+            not:
+              media_player.is_announcing: cube_media_player
+          then:
+            - mixer_speaker.apply_ducking:
+                id: media_mixer_input
+                decibel_reduction: 0
+                duration: 1.0s
+      - if:
+          condition:
+            media_player.is_idle: cube_media_player
+          then:
+            - globals.set: { id: music_light_hold, value: 'false' }
+      - script.execute: led_state
+
+# Amp enable (MAX98357A SD pin): on while the device runs
+switch:
+  - platform: gpio
+    id: amp_enable
+    pin: GPIO17
+    restore_mode: ALWAYS_ON
+    internal: true
+  - platform: template
+    id: music_light
+    name: "Music light"
+    icon: mdi:music-circle-outline
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+    on_turn_on:
+      - script.execute: led_state
+    on_turn_off:
+      - script.execute: led_state
+  - platform: template
+    id: ring_autodim
+    name: "Ring auto-dim"
+    icon: mdi:brightness-auto
+    entity_category: config
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    id: mute
+    name: "Mute"
+    icon: mdi:microphone-off
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_OFF
+    on_turn_on:
+      - micro_wake_word.stop:
+      - voice_assistant.stop:
+      - script.execute: led_state
+    on_turn_off:
+      - micro_wake_word.start:
+      - script.execute: led_state
+
+button:
+  - platform: restart
+    name: "Restart"
+    entity_category: diagnostic
+  - platform: template
+    id: music_light_pause
+    name: "Music light off for now"
+    icon: mdi:music-off
+    on_press:
+      - globals.set: { id: music_light_hold, value: 'true' }
+      - script.execute: led_state
+
+# ---------------- Voice ----------------
+micro_wake_word:
+  id: mww
+  microphone: mic
+  models:
+    - model: okay_nabu
+    - model: hey_jarvis
+  on_wake_word_detected:
+    - if:
+        condition:
+          lambda: "return id(phase) == 5;"
+        then:
+          - script.execute: timer_stop    # "Okay Nabu" while the alarm rings = stop it
+        else:
+          - script.execute: pause_for_voice
+          - voice_assistant.start:
+              wake_word: !lambda "return wake_word;"
+
+voice_assistant:
+  id: va
+  microphone: mic
+  media_player: cube_media_player
+  micro_wake_word: mww
+  noise_suppression_level: 2
+  auto_gain: 31dBFS
+  volume_multiplier: 2.0
+  on_listening:
+    - globals.set: { id: phase, value: '1' }
+    - script.execute: led_state
+  on_stt_vad_end:
+    - globals.set: { id: phase, value: '2' }
+    - script.execute: led_state
+  # voice log: what the cube heard / said / errors -> HA event esphome.voice_cube_log -> sensor.voice_log
+  on_stt_end:
+    - homeassistant.event:
+        event: esphome.voice_cube_log
+        data:
+          room: ${room}
+          kind: heard
+          text: !lambda 'return x;'
+  on_tts_start:
+    - globals.set: { id: phase, value: '3' }
+    - script.execute: led_state
+    - homeassistant.event:
+        event: esphome.voice_cube_log
+        data:
+          room: ${room}
+          kind: said
+          text: !lambda 'return x;'
+  on_end:
+    - wait_until:
+        not:
+          voice_assistant.is_running:
+    - wait_until:
+        not:
+          media_player.is_announcing: cube_media_player
+    - if:
+        condition:
+          lambda: "return id(phase) != 5;"
+        then:
+          - globals.set: { id: phase, value: '0' }
+    - if:
+        condition:
+          and:
+            - lambda: "return id(resume_after);"
+            - media_player.is_paused: cube_media_player
+        then:
+          - media_player.play: cube_media_player
+    - globals.set: { id: resume_after, value: 'false' }
+    - if:
+        condition:
+          switch.is_off: mute
+        then:
+          - micro_wake_word.start:
+    - script.execute: led_state
+  on_error:
+    - homeassistant.event:
+        event: esphome.voice_cube_log
+        data:
+          room: ${room}
+          kind: error
+          text: !lambda 'return code + ": " + message;'
+    - globals.set: { id: phase, value: '4' }
+    - script.execute: led_state
+    - delay: 2s
+    - globals.set: { id: phase, value: '0' }
+    - script.execute: led_state
+  # voice timers ("set a timer for 5 minutes"): ring flashes + alarm sound repeats until the button is pressed
+  # or the wake word is said (max 2 min)
+  on_timer_finished:
+    - globals.set: { id: phase, value: '5' }
+    - script.execute: led_state
+    - script.execute: timer_alarm
+    - delay: 2min
+    - if:
+        condition:
+          lambda: "return id(phase) == 5;"
+        then:
+          - globals.set: { id: phase, value: '0' }
+          - script.execute: led_state
+  on_client_connected:
+    - if:
+        condition:
+          switch.is_off: mute
+        then:
+          - micro_wake_word.start:
+  on_client_disconnected:
+    - voice_assistant.stop:
+    - micro_wake_word.stop:
+
+# ---------------- LED ring (12 x WS2812B via 74AHCT125) ----------------
+light:
+  - platform: esp32_rmt_led_strip
+    id: ring
+    name: "Ring"
+    pin: GPIO18
+    num_leds: 12
+    chipset: WS2812
+    rmt_symbols: 48        # S3 has 192 TX symbols total: ring 48 + IR 48 + RF 48 (default 192 starved IR/RF tx)
+    channel_colors: GRB
+    color_correct: [100%, 100%, 100%]   # full brightness, full white ~0.7 A: use a 5 V supply with at least 3 A
+    default_transition_length: 300ms
+    on_turn_off:
+      - lambda: "id(ring_off_ms) = millis();"
+    effects:
+      - addressable_scan:
+          name: "Boot"
+          move_interval: 60ms
+          scan_width: 3
+      - pulse:
+          name: "Listening"
+          transition_length: 600ms
+          update_interval: 600ms
+          min_brightness: 30%
+          max_brightness: 100%
+      - addressable_scan:
+          name: "Thinking"
+          move_interval: 40ms
+          scan_width: 4
+      - pulse:
+          name: "Speaking"
+          transition_length: 250ms
+          update_interval: 250ms
+          min_brightness: 50%
+          max_brightness: 100%
+      - addressable_color_wipe:
+          name: "Music"
+          add_led_interval: 250ms
+          colors:
+            - { random: true, num_leds: 3 }
+      - strobe:
+          name: "Alarm"
+          colors:
+            - { state: true, brightness: 100%, red: 100%, green: 60%, blue: 0%, duration: 400ms }
+            - { state: false, duration: 300ms }
+      - addressable_fireworks:
+          name: "Fireworks"
+      - addressable_flicker:
+          name: "Candle"
+      - addressable_rainbow:
+          name: "Rainbow"
+      - addressable_twinkle:
+          name: "Twinkle"
+
+script:
+  - id: timer_alarm
+    mode: restart
+    then:
+      - while:
+          condition:
+            lambda: "return id(phase) == 5;"
+          then:
+            - media_player.speaker.play_on_device_media_file:
+                id: cube_media_player
+                media_file: timer_finished_sound
+                announcement: true
+            - delay: 4s
+  - id: timer_stop
+    then:
+      - globals.set: { id: phase, value: '0' }
+      - script.stop: timer_alarm
+      - media_player.stop:
+          id: cube_media_player
+          announcement: true
+      - script.execute: led_state
+  - id: pause_for_voice
+    then:
+      - if:
+          condition:
+            media_player.is_playing: cube_media_player
+          then:
+            - globals.set: { id: resume_after, value: 'true' }
+            - media_player.pause: cube_media_player
+  - id: led_state
+    mode: restart
+    then:
+      - lambda: |-
+          id(ring_scale) = (id(ring_autodim).state && id(room_dark)) ? id(ring_night_level).state / 100.0f : 1.0f;
+      - if:
+          condition:
+            not:
+              api.connected:
+          then:
+            - light.turn_on: { id: ring, effect: "Listening", red: 100%, green: 40%, blue: 0%, brightness: 40% }  # no HA: unscaled
+          else:
+            - if:
+                condition:
+                  lambda: "return id(phase) == 5;"
+                then:
+                  - light.turn_on: { id: ring, effect: "Alarm" }
+                else:
+                  - if:
+                      condition:
+                        switch.is_on: mute
+                      then:
+                        - light.turn_on: { id: ring, effect: "None", red: 100%, green: 0%, blue: 0%, brightness: !lambda "return 0.25f * id(ring_scale);" }
+                      else:
+                        - if:
+                            condition:
+                              lambda: "return id(phase) == 1;"
+                            then:
+                              - light.turn_on: { id: ring, effect: !lambda 'return id(ring_scale) < 1.0f ? std::string("None") : std::string("Listening");', red: 0%, green: 60%, blue: 100%, brightness: !lambda "return 1.00f * id(ring_scale);" }
+                            else:
+                              - if:
+                                  condition:
+                                    lambda: "return id(phase) == 2;"
+                                  then:
+                                    - light.turn_on: { id: ring, effect: "Thinking", red: 0%, green: 100%, blue: 80%, brightness: !lambda "return 1.00f * id(ring_scale);" }
+                                  else:
+                                    - if:
+                                        condition:
+                                          lambda: "return id(phase) == 3;"
+                                        then:
+                                          - light.turn_on: { id: ring, effect: !lambda 'return id(ring_scale) < 1.0f ? std::string("None") : std::string("Speaking");', red: 20%, green: 100%, blue: 40%, brightness: !lambda "return 1.00f * id(ring_scale);" }
+                                        else:
+                                          - if:
+                                              condition:
+                                                lambda: "return id(phase) == 4;"
+                                              then:
+                                                - light.turn_on: { id: ring, effect: !lambda 'return id(ring_scale) < 1.0f ? std::string("None") : std::string("Listening");', red: 100%, green: 0%, blue: 0%, brightness: !lambda "return 0.80f * id(ring_scale);" }
+                                              else:
+                                                - if:
+                                                    condition:
+                                                      and:
+                                                        - media_player.is_playing: cube_media_player
+                                                        - switch.is_on: music_light
+                                                        - lambda: "return !id(music_light_hold);"
+                                                    then:
+                                                      - light.turn_on: { id: ring, effect: "Music", brightness: !lambda "return 0.40f * id(ring_scale);" }
+                                                    else:
+                                                      - light.turn_off: ring
+
+# ---------------- Button + mute switch ----------------
+binary_sensor:
+  - platform: gpio
+    id: top_button
+    name: "Button"
+    pin:
+      number: GPIO1
+      mode: INPUT_PULLUP
+      inverted: true
+    filters:
+      - delayed_on: 20ms
+      - delayed_off: 20ms
+    on_click:
+      # short press: stop a ringing timer / cancel a running request / otherwise pause music and listen
+      - min_length: 20ms
+        max_length: 800ms
+        then:
+          - if:
+              condition:
+                lambda: "return id(phase) == 5;"
+              then:
+                - script.execute: timer_stop
+              else:
+                - if:
+                    condition:
+                      voice_assistant.is_running:
+                    then:
+                      - voice_assistant.stop:
+                    else:
+                      - if:
+                          condition:
+                            switch.is_off: mute
+                          then:
+                            - script.execute: pause_for_voice
+                            - voice_assistant.start:
+      # long press (1-5 s): stop the music
+      - min_length: 1s
+        max_length: 5s
+        then:
+          - globals.set: { id: resume_after, value: 'false' }
+          - media_player.stop: cube_media_player
+  - platform: gpio
+    id: mute_slider
+    name: "Mute switch"
+    internal: true
+    pin:
+      number: GPIO2
+      mode: INPUT_PULLUP
+      inverted: true
+    filters:
+      - delayed_on: 50ms
+      - delayed_off: 50ms
+    on_press:
+      - switch.turn_on: mute
+    on_release:
+      - switch.turn_off: mute
+
+  # LD2410C presence
+  - platform: ld2410
+    ld2410_id: radar
+    has_target:
+      name: "Presence"
+    has_moving_target:
+      name: "Moving"
+    has_still_target:
+      name: "Still"
+  - platform: gpio
+    id: radar_out
+    name: "Presence (fast)"
+    device_class: occupancy
+    pin: GPIO41
+
+# ---------------- LD2410C (UART) ----------------
+uart:
+  - id: radar_uart
+    tx_pin: GPIO39
+    rx_pin: GPIO40
+    baud_rate: 256000
+    parity: NONE
+    stop_bits: 1
+
+ld2410:
+  id: radar
+  uart_id: radar_uart
+
+number:
+  - platform: template
+    id: temp_offset
+    name: "Temperature offset"
+    icon: mdi:thermometer-check
+    entity_category: config
+    unit_of_measurement: "°C"
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: ${sht_temp_offset}
+    min_value: -8
+    max_value: 8
+    step: 0.1
+  - platform: template
+    id: hum_offset
+    name: "Humidity offset"
+    icon: mdi:water-percent-alert
+    entity_category: config
+    unit_of_measurement: "%"
+    mode: box
+    optimistic: true
+    restore_value: true
+    initial_value: ${sht_hum_offset}
+    min_value: -15
+    max_value: 15
+    step: 0.1
+  - platform: template
+    id: ring_night_level
+    name: "Ring night brightness"
+    icon: mdi:brightness-4
+    entity_category: config
+    unit_of_measurement: "%"
+    optimistic: true
+    restore_value: true
+    initial_value: 30
+    min_value: 5
+    max_value: 100
+    step: 5
+
+# ---------------- I2C: SHT40 (0x44) + GY-302 / BH1750 light sensor (0x23, ADDR to GND or open) ----------------
+i2c:
+  sda: GPIO8
+  scl: GPIO9
+  frequency: 100kHz
+
+sensor:
+  - platform: sht4x
+    address: 0x44
+    update_interval: 60s
+    temperature:
+      id: sht_t
+      name: "Temperature"
+      filters:
+        - lambda: "return x + id(temp_offset).state;"   # offset settable in HA (Temperature offset), default per room
+    humidity:
+      name: "Humidity"
+      # the SHT40 sits in air warmed by the cube (raw temp = room temp - offset), so its relative humidity reads
+      # low. Re-scale to room temperature via saturation pressure (Magnus), then add the per-cube Humidity offset.
+      filters:
+        - lambda: |-
+            float tc = id(sht_t).state;                    // corrected (room) temperature, deg C
+            if (isnan(tc)) return x + id(hum_offset).state;
+            float tr = tc - id(temp_offset).state;          // sensor's own (raw) temperature
+            float k = expf(17.62f * tr / (243.12f + tr)) / expf(17.62f * tc / (243.12f + tc));
+            float rh = x * k + id(hum_offset).state;
+            return rh < 0 ? 0 : (rh > 100 ? 100 : rh);
+  # light: raw reading is internal; only readings taken with the ring off (and its glow gone for 2 s) are published
+  - platform: bh1750
+    id: lux_raw
+    address: 0x23
+    update_interval: 15s
+    internal: true
+    on_value:
+      - if:
+          condition:
+            and:
+              - light.is_off: ring
+              - lambda: "return millis() - id(ring_off_ms) > 2000;"
+          then:
+            - sensor.template.publish:
+                id: lux
+                state: !lambda "return x;"
+  - platform: template
+    id: lux
+    name: "Illuminance"
+    unit_of_measurement: lx
+    device_class: illuminance
+    state_class: measurement
+    accuracy_decimals: 0
+    update_interval: never
+    filters:
+      - or:
+          - throttle: 60s
+          - delta: 10%
+    on_value:
+      - lambda: |-
+          if (x < 5) id(room_dark) = true;
+          else if (x > 15) id(room_dark) = false;
+  - platform: internal_temperature
+    name: "Chip temperature"
+    entity_category: diagnostic
+    update_interval: 5min
+  - platform: ld2410
+    ld2410_id: radar
+    moving_distance:
+      name: "Moving distance"
+    still_distance:
+      name: "Still distance"
+    detection_distance:
+      name: "Detection distance"
+  - platform: wifi_signal
+    name: "Wi-Fi signal"
+    update_interval: 5min
+    entity_category: diagnostic
+  # mic diagnostics: dead / miswired INMP441 = flat ~-90 dBFS or nothing; talking should move it 20-40 dB
+  - platform: sound_level
+    microphone: mic
+    passive: true
+    measurement_duration: 30s     # 2 s flooded the log; 30 s is enough to see "mic alive / dead"
+    rms:
+      name: "Mic level"
+      entity_category: diagnostic
+    peak:
+      name: "Mic peak"
+      entity_category: diagnostic
+  - platform: uptime
+    name: "Uptime"
+    update_interval: 5min
+    entity_category: diagnostic
+
+# ---------------- Health: why did it last reboot? (brownout, crash, power-on, OTA ...) ----------------
+debug:
+  update_interval: 5min
+
+text_sensor:
+  - platform: debug
+    reset_reason:
+      name: "Last reset reason"
+      entity_category: diagnostic
+
+# ---------------- IR (3 x 3 mm LEDs via 2N2222 + 1838 receiver) ----------------
+# ---------------- RF 433 MHz (CC1101, data on GDO0) ----------------
+spi:
+  clk_pin: GPIO12
+  mosi_pin: GPIO11
+  miso_pin: GPIO13
+
+cc1101:
+  id: rf
+  cs_pin: GPIO10
+  frequency: 433.92MHz
+
+remote_transmitter:
+  - id: ir_tx
+    pin: GPIO42
+    non_blocking: true
+    rmt_symbols: 48
+    carrier_duty_percent: 50%
+  - id: rf_tx
+    non_blocking: true
+    rmt_symbols: 48
+    pin: GPIO14            # CC1101 GDO0 = TX data in (two-pin mode)
+    carrier_duty_percent: 100%
+    on_transmit:
+      then:
+        - cc1101.begin_tx: rf
+    on_complete:
+      then:
+        - cc1101.begin_rx: rf
+
+remote_receiver:
+  - id: ir_rx
+    pin:
+      number: GPIO47
+      inverted: true
+      mode: INPUT_PULLUP
+    rmt_symbols: 96        # S3 has 192 RX symbols total: IR 96 + RF 96 (default 192 each = out of RMT memory)
+    dump: []
+    # set dump: all temporarily to learn codes in the logs
+    # decoded IR -> HA event esphome.voice_cube_ir (Developer tools -> Events; automation trigger with room filter)
+    on_nec:
+      then:
+        - homeassistant.event:
+            event: esphome.voice_cube_ir
+            data:
+              room: ${room}
+              protocol: nec
+              address: !lambda 'return str_sprintf("0x%04X", x.address);'
+              command: !lambda 'return str_sprintf("0x%04X", x.command);'
+    on_samsung:
+      then:
+        - homeassistant.event:
+            event: esphome.voice_cube_ir
+            data:
+              room: ${room}
+              protocol: samsung
+              code: !lambda 'return str_sprintf("0x%016llX", (unsigned long long) x.data);'
+  - id: rf_rx
+    pin: GPIO21            # CC1101 GDO2 = RX data out (two-pin mode)
+    rmt_symbols: 96
+    dump: []
+    tolerance: 50%
+    filter: 250us
+    idle: 4ms
+    # decoded 433 MHz (rc_switch) -> HA event esphome.voice_cube_rf
+    on_rc_switch:
+      then:
+        - homeassistant.event:
+            event: esphome.voice_cube_rf
+            data:
+              room: ${room}
+              code: !lambda 'return to_string(x.code);'
+              protocol: !lambda 'return to_string(x.protocol);'
+
+# IR / RF proxy entities: make the cube usable as emitter/receiver in Home Assistant infrared/radio_frequency (HAIR)
+infrared:
+  - platform: ir_rf_proxy
+    name: "IR Transmitter"
+    remote_transmitter_id: ir_tx
+  - platform: ir_rf_proxy
+    name: "IR Receiver"
+    remote_receiver_id: ir_rx
+
+radio_frequency:
+  - platform: ir_rf_proxy
+    name: "RF Transmitter"
+    frequency: 433.92MHz
+    remote_transmitter_id: rf_tx
+  # no RF receiver proxy: 433 MHz noise made ~10 state changes/s; decoded codes still arrive as esphome.voice_cube_rf
